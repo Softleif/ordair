@@ -222,14 +222,22 @@ fn or_unwind_resumes_a_worker_panic() {
 
 #[test]
 fn a_consumer_error_wins_over_an_init_error() {
-    let attempts = AtomicUsize::new(0);
-    let result = in_order(0..2)
+    // Items are taken on the worker thread, so this is the thread holding the
+    // first item. Counting `init` calls instead races: the other worker can
+    // reach `init` first.
+    let first_taker = std::sync::OnceLock::new();
+    let items = (0..2).inspect(|&i| {
+        if i == 0 {
+            first_taker.set(thread::current().id()).unwrap();
+        }
+    });
+    let result = in_order(items)
         .pool(&pool(2))
         .window(4)
         .map_init(
-            || match attempts.fetch_add(1, Ordering::SeqCst) {
-                0 => Ok(()),
-                _ => Err("init failed".to_owned()),
+            || match first_taker.get() == Some(&thread::current().id()) {
+                true => Ok(()),
+                false => Err("init failed".to_owned()),
             },
             // Long enough for the second worker to take the second item
             |(), i| thread::sleep(Duration::from_millis(100 * (1 - i))),
